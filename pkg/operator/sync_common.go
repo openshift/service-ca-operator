@@ -23,6 +23,7 @@ import (
 	"k8s.io/klog/v2"
 
 	operatorv1 "github.com/openshift/api/operator/v1"
+	configv1alpha1 "github.com/openshift/api/config/v1alpha1"
 	"github.com/openshift/library-go/pkg/crypto"
 	"github.com/openshift/library-go/pkg/operator/loglevel"
 	"github.com/openshift/library-go/pkg/operator/resource/resourceapply"
@@ -140,6 +141,26 @@ func (c *serviceCAOperator) manageSignerCA(ctx context.Context, rawUnsupportedSe
 	return mod, err
 }
 
+// resolveCertificateConfig resolves the certificate configuration for the
+// given certificate type and name from the PKI config provider. When the PKI
+// resource does not exist yet, it falls back to the default PKI policy.
+// TODO: This NotFound fallback may be temporary while ConfigurablePKI
+// is in tech preview. Once the installer provides the initial "cluster"
+// PKI resource, this fallback may no longer be needed.
+func resolveCertificateConfig(provider pki.ConfigProvider, certType pki.CertificateType, name string) (pki.ResolvedCertificateConfig, error) {
+	spec, err := provider.Config()
+	if apierrors.IsNotFound(err) {
+		klog.V(2).Infof("PKI resource not found, using default PKI profile")
+		spec, err = pki.NewStaticConfigProvider(configv1alpha1.PKISpec{
+			CertificateManagement: configv1alpha1.PKICertificateManagement{Mode: configv1alpha1.PKICertificateManagementModeDefault},
+		}).Config()
+	}
+	if err != nil {
+		return pki.ResolvedCertificateConfig{}, fmt.Errorf("failed to resolve PKI certificate config: %w", err)
+	}
+	return pki.ResolveCertificateConfig(spec.Certificates, certType, name)
+}
+
 // initializeSigningSecret updates the provided secret with the
 // PEM-encoded certificate and private key of a new self-signed
 // CA. The duration, if non-zero, will be used to set the
@@ -155,29 +176,17 @@ func (c *serviceCAOperator) initializeSigningSecret(secret *corev1.Secret, durat
 	// no custom key configuration is active, so fall through to the
 	// legacy code path.
 	if c.enabledFeatureGates["ConfigurablePKI"] {
-		var certificateCfg *pki.CertificateConfig
-		certificateCfg, err = pki.ResolveCertificateConfig(c.pkiProvider, pki.CertificateTypeSigner, "service-ca.service-serving-signer")
-		// TODO: This NotFound fallback may be temporary while ConfigurablePKI
-		// is in tech preview. Once the installer provides the initial "cluster"
-		// PKI resource, this fallback may no longer be needed.
-		if apierrors.IsNotFound(err) {
-			klog.V(2).Infof("PKI resource not found, using default PKI profile")
-			defaultProfile := pki.DefaultPKIProfile()
-			defaultProvider := pki.NewStaticPKIProfileProvider(&defaultProfile)
-			certificateCfg, err = pki.ResolveCertificateConfig(defaultProvider, pki.CertificateTypeSigner, "service-ca.service-serving-signer")
-		}
+		certificateCfg, err := resolveCertificateConfig(c.pkiProvider, pki.CertificateTypeCA, "service-ca.service-serving-signer")
 		if err != nil {
-			return fmt.Errorf("failed to resolve PKI certificate config: %w", err)
+			return err
 		}
-		if certificateCfg != nil {
-			ca, err = crypto.NewSigningCertificate(name, certificateCfg.Key, crypto.WithLifetime(lifetime))
-			if err != nil {
-				return err
-			}
+		ca, err = crypto.NewSigningCertificate(name, certificateCfg.Key, crypto.WithLifetime(lifetime))
+		if err != nil {
+			return err
 		}
 	}
 	// Fall back to legacy cert generation when configurable PKI is
-	// disabled or the PKI profile is Unmanaged (nil config).
+	// disabled.
 	if ca == nil {
 		ca, err = crypto.MakeSelfSignedCAConfig(name, lifetime)
 	}

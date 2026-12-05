@@ -9,7 +9,6 @@ import (
 
 	"github.com/openshift/library-go/pkg/pki"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/util/keyutil"
 	"k8s.io/klog/v2"
 
@@ -122,33 +121,21 @@ func (c *serviceCAOperator) rotateSigningCA(currentCACert *x509.Certificate, cur
 	var newCAConfig *crypto.TLSCertificateConfig
 	var err error
 	if c.enabledFeatureGates["ConfigurablePKI"] {
-		var certificateCfg *pki.CertificateConfig
-		certificateCfg, err = pki.ResolveCertificateConfig(c.pkiProvider, pki.CertificateTypeSigner, "service-ca.service-serving-signer")
-		// TODO: This NotFound fallback may be temporary while ConfigurablePKI
-		// is in tech preview. Once the installer provides the initial "cluster"
-		// PKI resource, this fallback may no longer be needed.
-		if apierrors.IsNotFound(err) {
-			klog.V(2).Infof("PKI resource not found, using default PKI profile")
-			defaultProfile := pki.DefaultPKIProfile()
-			defaultProvider := pki.NewStaticPKIProfileProvider(&defaultProfile)
-			certificateCfg, err = pki.ResolveCertificateConfig(defaultProvider, pki.CertificateTypeSigner, "service-ca.service-serving-signer")
-		}
+		certificateCfg, err := resolveCertificateConfig(c.pkiProvider, pki.CertificateTypeCA, "service-ca.service-serving-signer")
 		if err != nil {
-			return nil, fmt.Errorf("failed to resolve PKI certificate config: %w", err)
+			return nil, err
 		}
-		if certificateCfg != nil {
-			newCAConfig, err = crypto.NewSigningCertificate(
-				currentCACert.Subject.CommonName, certificateCfg.Key,
-				crypto.WithSubject(currentCACert.Subject),
-				crypto.WithLifetime(signingCertificateLifetime),
-			)
-			if err != nil {
-				return nil, err
-			}
+		newCAConfig, err = crypto.NewSigningCertificate(
+			currentCACert.Subject.CommonName, certificateCfg.Key,
+			crypto.WithSubject(currentCACert.Subject),
+			crypto.WithLifetime(signingCertificateLifetime),
+		)
+		if err != nil {
+			return nil, err
 		}
 	}
 	// Fall back to legacy cert generation when configurable PKI is
-	// disabled or the PKI profile is Unmanaged (nil config).
+	// disabled.
 	if newCAConfig == nil {
 		newCAConfig, err = crypto.MakeSelfSignedCAConfigForSubject(currentCACert.Subject, signingCertificateLifetime)
 	}
