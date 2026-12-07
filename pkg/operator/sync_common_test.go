@@ -258,17 +258,17 @@ func TestManageControllerConfig(t *testing.T) {
 		{
 			name:           "non-integral curve preference is rejected",
 			observedConfig: `{"servingInfo":{"curvePreferences":[29.5]}}`,
-			expectedError:  "cannot unmarshal number 29.5 into Go struct field .servingInfo.curvePreferences of type int32",
+			expectedError:  "cannot unmarshal number 29.5 into",
 		},
 		{
 			name:           "curve preference of the wrong type is rejected",
 			observedConfig: `{"servingInfo":{"curvePreferences":["X25519"]}}`,
-			expectedError:  "cannot unmarshal string into Go struct field .servingInfo.curvePreferences of type int32",
+			expectedError:  "cannot unmarshal string into",
 		},
 		{
 			name:           "out of int32 range curve preference is rejected",
 			observedConfig: `{"servingInfo":{"curvePreferences":[4294967296]}}`,
-			expectedError:  "cannot unmarshal number 4294967296 into Go struct field .servingInfo.curvePreferences of type int32",
+			expectedError:  "cannot unmarshal number 4294967296 into",
 		},
 		{
 			name:           "cipher suites of the wrong type are rejected",

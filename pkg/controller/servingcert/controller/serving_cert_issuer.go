@@ -6,8 +6,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/klog/v2"
 
 	"github.com/openshift/library-go/pkg/controller"
 	"github.com/openshift/library-go/pkg/crypto"
@@ -26,45 +24,43 @@ type servingCertIssuer struct {
 	certificateLifetime time.Duration
 
 	configurablePKIEnabled bool
-	pkiProvider            pki.PKIProfileProvider
+	pkiProvider            pki.ConfigProvider
 }
 
-// makeServingCert generates a TLS serving certificate for the given service.
+// resolveCertificateConfig resolves the certificate configuration for the
+// given certificate type and name from the PKI config provider. A missing
+// PKI resource is an error: the caller fails closed rather than substituting
+// defaults.
+func resolveCertificateConfig(provider pki.ConfigProvider, certType pki.CertificateType, name string) (pki.ResolvedCertificateConfig, error) {
+	spec, err := provider.Config()
+	if err != nil {
+		return pki.ResolvedCertificateConfig{}, fmt.Errorf("failed to resolve PKI certificate config: %w", err)
+	}
+	return pki.ResolveCertificateConfig(spec.Certificates, certType, name)
+}
+
 func (s *servingCertIssuer) makeServingCert(service *corev1.Service) (*crypto.TLSCertificateConfig, error) {
 	subjects := certSubjectsForService(service, s.dnsSuffix)
 	var servingCert *crypto.TLSCertificateConfig
 	var err error
-	// When configurable PKI is enabled, attempt to resolve a certificate
-	// config from the PKI profile. A nil config (Unmanaged mode) means
-	// no custom key configuration is active, so fall through to the
-	// legacy code path.
+	// When configurable PKI is enabled, resolve the certificate config
+	// from the PKI resource; otherwise fall through to the legacy code
+	// path.
 	if s.configurablePKIEnabled {
-		var certificateConfig *pki.CertificateConfig
-		certificateConfig, err = pki.ResolveCertificateConfig(s.pkiProvider, pki.CertificateTypeServing, "service-ca.service-serving")
-		// TODO: This NotFound fallback may be temporary while ConfigurablePKI
-		// is in tech preview. Once the installer provides the initial "cluster"
-		// PKI resource, this fallback may no longer be needed.
-		if apierrors.IsNotFound(err) {
-			klog.V(2).Infof("PKI resource not found, using default PKI profile")
-			defaultProfile := pki.DefaultPKIProfile()
-			defaultProvider := pki.NewStaticPKIProfileProvider(&defaultProfile)
-			certificateConfig, err = pki.ResolveCertificateConfig(defaultProvider, pki.CertificateTypeServing, "service-ca.service-serving")
-		}
+		certificateConfig, err := resolveCertificateConfig(s.pkiProvider, pki.CertificateTypeServer, "service-ca.service-serving")
 		if err != nil {
-			return nil, fmt.Errorf("failed to resolve PKI certificate config: %w", err)
+			return nil, err
 		}
-		if certificateConfig != nil {
-			servingCert, err = s.ca.NewServerCertificate(subjects, certificateConfig.Key,
-				crypto.WithLifetime(s.certificateLifetime),
-				crypto.WithExtensions(cryptoextensions.ServiceServerCertificateExtensionV1(service.UID)),
-			)
-			if err != nil {
-				return nil, err
-			}
+		servingCert, err = s.ca.NewServerCertificate(subjects, certificateConfig.Key,
+			crypto.WithLifetime(s.certificateLifetime),
+			crypto.WithExtensions(cryptoextensions.ServiceServerCertificateExtensionV1(service.UID)),
+		)
+		if err != nil {
+			return nil, err
 		}
 	}
 	// Fall back to legacy cert generation when configurable PKI is
-	// disabled or the PKI profile is Unmanaged (nil config).
+	// disabled.
 	if servingCert == nil {
 		servingCert, err = s.ca.MakeServerCert(
 			subjects,
