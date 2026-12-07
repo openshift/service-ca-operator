@@ -121,7 +121,7 @@ func (c *serviceCAOperator) rotateSigningCA(currentCACert *x509.Certificate, cur
 	var newCAConfig *crypto.TLSCertificateConfig
 	var err error
 	if c.enabledFeatureGates["ConfigurablePKI"] {
-		certificateCfg, err := resolveCertificateConfig(c.pkiProvider, pki.CertificateTypeCA, "service-ca.service-serving-signer")
+		certificateCfg, err := resolveCertificateConfig(c.pkiProvider, pki.CertificateTypeCA, "openshift.io/service-ca.service-server-ca")
 		if err != nil {
 			return nil, err
 		}

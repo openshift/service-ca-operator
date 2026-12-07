@@ -47,7 +47,7 @@ func (s *servingCertIssuer) makeServingCert(service *corev1.Service) (*crypto.TL
 	// from the PKI resource; otherwise fall through to the legacy code
 	// path.
 	if s.configurablePKIEnabled {
-		certificateConfig, err := resolveCertificateConfig(s.pkiProvider, pki.CertificateTypeServer, "service-ca.service-serving")
+		certificateConfig, err := resolveCertificateConfig(s.pkiProvider, pki.CertificateTypeServer, "openshift.io/service-ca.service-server")
 		if err != nil {
 			return nil, err
 		}

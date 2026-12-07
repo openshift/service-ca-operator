@@ -165,7 +165,7 @@ func (c *serviceCAOperator) initializeSigningSecret(secret *corev1.Secret, durat
 	// When configurable PKI is enabled, resolve a certificate config from
 	// the PKI resource; a missing or invalid resource fails closed.
 	if c.enabledFeatureGates["ConfigurablePKI"] {
-		certificateCfg, err := resolveCertificateConfig(c.pkiProvider, pki.CertificateTypeCA, "service-ca.service-serving-signer")
+		certificateCfg, err := resolveCertificateConfig(c.pkiProvider, pki.CertificateTypeCA, "openshift.io/service-ca.service-server-ca")
 		if err != nil {
 			return err
 		}
