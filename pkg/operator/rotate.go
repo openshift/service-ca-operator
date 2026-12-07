@@ -197,6 +197,10 @@ func createIntermediateCACert(targetCACert, signingCACert *x509.Certificate, sig
 	if err != nil {
 		return nil, fmt.Errorf("failed to copy ca certificate: %v", err)
 	}
+	// Let x509 select the signature algorithm from the signing key. The
+	// template's copied algorithm may not match the signing key (e.g. a
+	// legacy RSA CA cert template signed by a new ECDSA key).
+	template.SignatureAlgorithm = 0
 	// Enable key identity chaining
 	template.AuthorityKeyId = signingCACert.SubjectKeyId
 
