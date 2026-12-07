@@ -58,6 +58,12 @@ const (
 	// the controller from reattempting until it is cleared.
 	ServingCertErrorNumAnnotation      = "service.beta.openshift.io/serving-cert-generation-error-num"
 	AlphaServingCertErrorNumAnnotation = "service.alpha.openshift.io/serving-cert-generation-error-num"
+	// ServingCertErrorNameAnnotation records the serving-cert secret name that the current
+	// serving-cert-generation-error-num pertains to.  It lets the controller reset the failure
+	// counter when the target secret name changes, so a service that exhausted its retries can
+	// recover once it is pointed at a different (valid) secret name.  See OCPBUGS-153180.
+	ServingCertErrorNameAnnotation      = "service.beta.openshift.io/serving-cert-generation-error-name"
+	AlphaServingCertErrorNameAnnotation = "service.alpha.openshift.io/serving-cert-generation-error-name"
 )
 
 // Annotations on secret
