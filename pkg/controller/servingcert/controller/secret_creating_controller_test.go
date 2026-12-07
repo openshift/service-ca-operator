@@ -263,11 +263,13 @@ func TestServiceServingCertControllerSync(t *testing.T) {
 				api.AlphaServiceNameAnnotation: testServiceName,
 			},
 			expectedServiceAnnotations: map[string]string{
-				api.AlphaServingCertSecretAnnotation:   testSecretName,
-				api.AlphaServingCertErrorAnnotation:    "secret svc-namespace/new-secret does not have corresponding service UID some-uid",
-				api.ServingCertErrorAnnotation:         "secret svc-namespace/new-secret does not have corresponding service UID some-uid",
-				api.AlphaServingCertErrorNumAnnotation: "1",
-				api.ServingCertErrorNumAnnotation:      "1",
+				api.AlphaServingCertSecretAnnotation:    testSecretName,
+				api.AlphaServingCertErrorAnnotation:     "secret svc-namespace/new-secret does not have corresponding service UID some-uid",
+				api.ServingCertErrorAnnotation:          "secret svc-namespace/new-secret does not have corresponding service UID some-uid",
+				api.AlphaServingCertErrorNumAnnotation:  "1",
+				api.ServingCertErrorNumAnnotation:       "1",
+				api.AlphaServingCertErrorNameAnnotation: testSecretName,
+				api.ServingCertErrorNameAnnotation:      testSecretName,
 			},
 			updateService: true,
 		}, {
@@ -281,11 +283,13 @@ func TestServiceServingCertControllerSync(t *testing.T) {
 				api.AlphaServiceNameAnnotation: testServiceName,
 			},
 			expectedServiceAnnotations: map[string]string{
-				api.ServingCertSecretAnnotation:        testSecretName,
-				api.AlphaServingCertErrorAnnotation:    "secret svc-namespace/new-secret does not have corresponding service UID some-uid",
-				api.ServingCertErrorAnnotation:         "secret svc-namespace/new-secret does not have corresponding service UID some-uid",
-				api.AlphaServingCertErrorNumAnnotation: "1",
-				api.ServingCertErrorNumAnnotation:      "1",
+				api.ServingCertSecretAnnotation:         testSecretName,
+				api.AlphaServingCertErrorAnnotation:     "secret svc-namespace/new-secret does not have corresponding service UID some-uid",
+				api.ServingCertErrorAnnotation:          "secret svc-namespace/new-secret does not have corresponding service UID some-uid",
+				api.AlphaServingCertErrorNumAnnotation:  "1",
+				api.ServingCertErrorNumAnnotation:       "1",
+				api.AlphaServingCertErrorNameAnnotation: testSecretName,
+				api.ServingCertErrorNameAnnotation:      testSecretName,
 			},
 			updateService: true,
 		},
@@ -300,11 +304,13 @@ func TestServiceServingCertControllerSync(t *testing.T) {
 				api.AlphaServiceNameAnnotation: testServiceName,
 			},
 			expectedServiceAnnotations: map[string]string{
-				api.AlphaServingCertSecretAnnotation:   testSecretName,
-				api.AlphaServingCertErrorAnnotation:    "secrets \"new-secret\" is forbidden: mom said no, it's a no then",
-				api.ServingCertErrorAnnotation:         "secrets \"new-secret\" is forbidden: mom said no, it's a no then",
-				api.AlphaServingCertErrorNumAnnotation: "1",
-				api.ServingCertErrorNumAnnotation:      "1",
+				api.AlphaServingCertSecretAnnotation:    testSecretName,
+				api.AlphaServingCertErrorAnnotation:     "secrets \"new-secret\" is forbidden: mom said no, it's a no then",
+				api.ServingCertErrorAnnotation:          "secrets \"new-secret\" is forbidden: mom said no, it's a no then",
+				api.AlphaServingCertErrorNumAnnotation:  "1",
+				api.ServingCertErrorNumAnnotation:       "1",
+				api.AlphaServingCertErrorNameAnnotation: testSecretName,
+				api.ServingCertErrorNameAnnotation:      testSecretName,
 			},
 			updateService:     true,
 			secretCreateError: kapierrors.NewForbidden(corev1.Resource("secrets"), testSecretName, fmt.Errorf("mom said no, it's a no then")),
@@ -320,11 +326,13 @@ func TestServiceServingCertControllerSync(t *testing.T) {
 				api.AlphaServiceNameAnnotation: testServiceName,
 			},
 			expectedServiceAnnotations: map[string]string{
-				api.ServingCertSecretAnnotation:        testSecretName,
-				api.AlphaServingCertErrorAnnotation:    "secrets \"new-secret\" is forbidden: mom said no, it's a no then",
-				api.ServingCertErrorAnnotation:         "secrets \"new-secret\" is forbidden: mom said no, it's a no then",
-				api.AlphaServingCertErrorNumAnnotation: "1",
-				api.ServingCertErrorNumAnnotation:      "1",
+				api.ServingCertSecretAnnotation:         testSecretName,
+				api.AlphaServingCertErrorAnnotation:     "secrets \"new-secret\" is forbidden: mom said no, it's a no then",
+				api.ServingCertErrorAnnotation:          "secrets \"new-secret\" is forbidden: mom said no, it's a no then",
+				api.AlphaServingCertErrorNumAnnotation:  "1",
+				api.ServingCertErrorNumAnnotation:       "1",
+				api.AlphaServingCertErrorNameAnnotation: testSecretName,
+				api.ServingCertErrorNameAnnotation:      testSecretName,
 			},
 			updateService:     true,
 			secretCreateError: kapierrors.NewForbidden(corev1.Resource("secrets"), testSecretName, fmt.Errorf("mom said no, it's a no then")),
@@ -340,11 +348,13 @@ func TestServiceServingCertControllerSync(t *testing.T) {
 				api.AlphaServiceNameAnnotation: testServiceName,
 			},
 			expectedServiceAnnotations: map[string]string{
-				api.AlphaServingCertSecretAnnotation:   "invalid-${SECRET_NAME}",
-				api.AlphaServingCertErrorAnnotation:    `Secret "invalid-${SECRET_NAME}" is invalid: metadata.name: Invalid value: "invalid-${SECRET_NAME}": a lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, ''-'' or ''.'', and must start and end with an alphanumeric character (e.g. ''example.com'', regex used for validation is ''[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*'')`,
-				api.ServingCertErrorAnnotation:         `Secret "invalid-${SECRET_NAME}" is invalid: metadata.name: Invalid value: "invalid-${SECRET_NAME}": a lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, ''-'' or ''.'', and must start and end with an alphanumeric character (e.g. ''example.com'', regex used for validation is ''[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*'')`,
-				api.AlphaServingCertErrorNumAnnotation: "1",
-				api.ServingCertErrorNumAnnotation:      "1",
+				api.AlphaServingCertSecretAnnotation:    "invalid-${SECRET_NAME}",
+				api.AlphaServingCertErrorAnnotation:     `Secret "invalid-${SECRET_NAME}" is invalid: metadata.name: Invalid value: "invalid-${SECRET_NAME}": a lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, ''-'' or ''.'', and must start and end with an alphanumeric character (e.g. ''example.com'', regex used for validation is ''[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*'')`,
+				api.ServingCertErrorAnnotation:          `Secret "invalid-${SECRET_NAME}" is invalid: metadata.name: Invalid value: "invalid-${SECRET_NAME}": a lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, ''-'' or ''.'', and must start and end with an alphanumeric character (e.g. ''example.com'', regex used for validation is ''[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*'')`,
+				api.AlphaServingCertErrorNumAnnotation:  "1",
+				api.ServingCertErrorNumAnnotation:       "1",
+				api.AlphaServingCertErrorNameAnnotation: "invalid-${SECRET_NAME}",
+				api.ServingCertErrorNameAnnotation:      "invalid-${SECRET_NAME}",
 			},
 			updateService: true,
 			secretCreateError: kapierrors.NewInvalid(
@@ -403,6 +413,47 @@ func TestServiceServingCertControllerSync(t *testing.T) {
 				api.ServingCertSecretAnnotation: testSecretName,
 			},
 			updateService: true,
+		},
+		{
+			// OCPBUGS-153180: the service exhausted its retries against a previous
+			// (e.g. invalid) secret name and is now pointed at a different name whose
+			// secret does not yet exist. The recorded error-name differs from the
+			// current secret name, so the stale failure counter and error annotations
+			// must be cleared even though maxRetries was reached, allowing generation
+			// to be retried for the new target on the next sync.
+			name:       "stale error annotations are cleared when the secret name changed after maxRetries",
+			secretName: testSecretName,
+			serviceAnnotations: map[string]string{
+				api.ServingCertSecretAnnotation:         testSecretName,
+				api.ServingCertErrorAnnotation:          `Secret "Bad_Name" is invalid: metadata.name`,
+				api.AlphaServingCertErrorAnnotation:     `Secret "Bad_Name" is invalid: metadata.name`,
+				api.ServingCertErrorNumAnnotation:       "10",
+				api.AlphaServingCertErrorNumAnnotation:  "10",
+				api.ServingCertErrorNameAnnotation:      "Bad_Name",
+				api.AlphaServingCertErrorNameAnnotation: "Bad_Name",
+			},
+			expectedServiceAnnotations: map[string]string{
+				api.ServingCertSecretAnnotation: testSecretName,
+			},
+			updateService: true,
+		},
+		{
+			// OCPBUGS-153180 (negative/hotloop guard): the service is still pointed at
+			// the same name it exhausted its retries against (error-name == current
+			// name). The failure counter must NOT be reset, so no update is issued and
+			// the hotloop guard from OCPBUGS-56599 still holds.
+			name:       "error annotations are kept when the secret name is unchanged after maxRetries",
+			secretName: "Bad_Name",
+			serviceAnnotations: map[string]string{
+				api.ServingCertSecretAnnotation:         "Bad_Name",
+				api.ServingCertErrorAnnotation:          `Secret "Bad_Name" is invalid: metadata.name`,
+				api.AlphaServingCertErrorAnnotation:     `Secret "Bad_Name" is invalid: metadata.name`,
+				api.ServingCertErrorNumAnnotation:       "10",
+				api.AlphaServingCertErrorNumAnnotation:  "10",
+				api.ServingCertErrorNameAnnotation:      "Bad_Name",
+				api.AlphaServingCertErrorNameAnnotation: "Bad_Name",
+			},
+			updateService: false,
 		},
 		{
 			name:       "secret already contains the right cert - headless",
@@ -646,6 +697,120 @@ func TestSyncCreateSecretErrorDoesntHotloop(t *testing.T) {
 	if numFailures != controller.maxRetries {
 		t.Logf("num failures: %d, max retries: %d", numFailures, controller.maxRetries)
 		t.Fatalf("controller.Sync should not continue retrying after maxRetries")
+	}
+}
+
+// TestSyncResetsFailureCounterOnSecretNameChange drives the full recovery flow
+// for OCPBUGS-153180: a service exhausts its retries against an invalid secret
+// name, is then pointed at a different, valid name whose secret does not yet
+// exist, and must recover (reset the counter, generate the secret) even though
+// maxRetries was reached.
+func TestSyncResetsFailureCounterOnSecretNameChange(t *testing.T) {
+	ctx := context.Background()
+	certDir := t.TempDir()
+	ca, err := crypto.MakeSelfSignedCA(
+		path.Join(certDir, "service-signer.crt"),
+		path.Join(certDir, "service-signer.key"),
+		path.Join(certDir, "service-signer.serial"),
+		signerName,
+		0,
+	)
+	if err != nil {
+		t.Fatalf("unexpected error making self signed CA: %v", err)
+	}
+
+	const invalidName = "invalid-${SECRET_NAME}"
+	const validName = "valid-secret"
+
+	service := createTestSvc(map[string]string{
+		api.ServingCertSecretAnnotation:   invalidName,
+		api.ServingCertErrorNumAnnotation: "0",
+	}, false)
+
+	kubeclient, controller, svcIndexer := controllerSetup(t, ca, service, nil)
+	// Fail secret creation only for the invalid name; let the valid name succeed
+	// (fall through to the default create reactor from controllerSetup).
+	kubeclient.PrependReactor("create", "secrets", func(action clientgotesting.Action) (handled bool, ret runtime.Object, err error) {
+		s := action.(clientgotesting.CreateAction).GetObject().(*corev1.Secret)
+		if s.Name != invalidName {
+			return false, nil, nil
+		}
+		return true, &corev1.Secret{}, kapierrors.NewInvalid(
+			corev1.SchemeGroupVersion.WithKind("Secret").GroupKind(),
+			invalidName,
+			field.ErrorList{field.Invalid(field.NewPath("metadata.name"), invalidName, "invalid name")},
+		)
+	})
+
+	// syncAndRefresh runs one Sync, mirrors any service update back into the
+	// lister's indexer (the fake client and the lister are not auto-synced), and
+	// returns the Sync error so callers can assert on it.
+	syncAndRefresh := func() error {
+		syncErr := controller.Sync(ctx, newTestSyncContext(namespacedObjToQueueKey(service)))
+		for _, action := range kubeclient.Actions() {
+			if action.Matches("update", "services") {
+				updated := action.(clientgotesting.UpdateAction).GetObject().(*corev1.Service)
+				if err := svcIndexer.Update(updated); err != nil {
+					t.Fatalf("could not update svcIndexer: %s", err)
+				}
+			}
+		}
+		kubeclient.ClearActions()
+		return syncErr
+	}
+
+	// Drive the invalid name past maxRetries so the service is wedged. Each attempt
+	// that leaves the counter below maxRetries returns the creation error; the
+	// attempt that reaches maxRetries (and every one after) returns nil, since the
+	// controller stops retrying once the limit is hit.
+	for i := 0; i < controller.maxRetries+2; i++ {
+		err := syncAndRefresh()
+		if i < controller.maxRetries-1 && err == nil {
+			t.Fatalf("expected an error while the invalid name is still being retried (attempt %d)", i)
+		}
+		if i >= controller.maxRetries-1 && err != nil {
+			t.Fatalf("expected no error once maxRetries is reached (attempt %d), got %v", i, err)
+		}
+	}
+	wedged, err := controller.serviceLister.Services(service.Namespace).Get(service.Name)
+	if err != nil {
+		t.Fatalf("could not get service: %s", err)
+	}
+	if got := getNumFailures(wedged); got != controller.maxRetries {
+		t.Fatalf("expected failure counter at maxRetries (%d), got %d", controller.maxRetries, got)
+	}
+	if got := getErrorSecretName(wedged); got != invalidName {
+		t.Fatalf("expected recorded error secret name %q, got %q", invalidName, got)
+	}
+
+	// Point the service at a new, valid secret name (whose secret does not exist).
+	updated := wedged.DeepCopy()
+	updated.Annotations[api.ServingCertSecretAnnotation] = validName
+	if err := svcIndexer.Update(updated); err != nil {
+		t.Fatalf("could not update svcIndexer: %s", err)
+	}
+
+	// First sync after the change clears the stale failure state; the next one
+	// generates the secret for the new name. Both must succeed.
+	if err := syncAndRefresh(); err != nil {
+		t.Fatalf("unexpected error clearing stale failure state: %v", err)
+	}
+	if err := syncAndRefresh(); err != nil {
+		t.Fatalf("unexpected error generating cert for new name: %v", err)
+	}
+
+	recovered, err := controller.serviceLister.Services(service.Namespace).Get(service.Name)
+	if err != nil {
+		t.Fatalf("could not get service: %s", err)
+	}
+	if hasErrorAnnotations(recovered) {
+		t.Fatalf("expected error annotations cleared after name change, got %v", recovered.Annotations)
+	}
+	if getErrorSecretName(recovered) != "" {
+		t.Fatalf("expected recorded error secret name cleared, got %q", getErrorSecretName(recovered))
+	}
+	if recovered.Annotations[api.ServingCertCreatedByAnnotation] == "" {
+		t.Fatalf("expected serving-cert-signed-by to be set after successful generation, got %v", recovered.Annotations)
 	}
 }
 

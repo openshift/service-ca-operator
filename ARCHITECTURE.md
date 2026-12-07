@@ -118,7 +118,8 @@ Forced rotation is supported via `unsupportedConfigOverrides` with a reason anno
 - **`service.beta.openshift.io/serving-cert-secret-name=<secret-name>`** — Request TLS certificate generation. The operator creates a Secret with the given name containing `tls.crt` and `tls.key`.
 - **`service.beta.openshift.io/serving-cert-signed-by=<ca-common-name>`** — Added by the controller to track which CA signed the certificate. Used to determine when re-signing is needed.
 - **`service.beta.openshift.io/serving-cert-generation-error`** — Error message if cert generation fails.
-- **`service.beta.openshift.io/serving-cert-generation-error-num`** — Error retry count (stops retrying after max).
+- **`service.beta.openshift.io/serving-cert-generation-error-num`** — Error retry count (stops retrying after max, unless the requested secret name changes).
+- **`service.beta.openshift.io/serving-cert-generation-error-name`** — Controller-managed. Records the secret name the current retry count applies to, so the count is reset when the requested secret name changes.
 
 ### Secret Annotations (Controller-Managed)
 - **`service.beta.openshift.io/originating-service-uid`** — UID of the Service that requested this certificate.

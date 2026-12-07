@@ -150,6 +150,17 @@ func (sc *serviceServingCertController) Sync(ctx context.Context, syncContext fa
 	// checking at this point in time avoid hotloops when creating the
 	// secret errors.
 	if getNumFailures(sharedService) >= sc.maxRetries {
+		// The failure counter is recorded against a specific secret name. If the
+		// service now points at a different secret name, those failures are stale:
+		// clear them so generation is retried for the new target. Without this a
+		// service that exhausted its retries on one (e.g. invalid) secret name
+		// could never recover by switching to a different valid name whose secret
+		// has not been created yet. When the name is unchanged we keep bailing, so
+		// the hotloop guard for a persistently-failing name still holds.
+		// See OCPBUGS-153180.
+		if currentSecretName(sharedService) != getErrorSecretName(sharedService) {
+			return sc.clearErrorAnnotations(ctx, sharedService)
+		}
 		return nil
 	}
 
@@ -219,14 +230,31 @@ func getNumFailures(service *corev1.Service) int {
 	return numFailures
 }
 
-func (sc *serviceServingCertController) requiresCertGeneration(service *corev1.Service) bool {
-	// check the secret since it could not have been created yet
+// currentSecretName returns the serving-cert secret name the service is annotated
+// with (beta takes precedence over alpha), or "" if neither is set.
+func currentSecretName(service *corev1.Service) string {
 	secretName := service.Annotations[api.ServingCertSecretAnnotation]
 	if len(secretName) == 0 {
 		secretName = service.Annotations[api.AlphaServingCertSecretAnnotation]
-		if len(secretName) == 0 {
-			return false
-		}
+	}
+	return secretName
+}
+
+// getErrorSecretName returns the secret name the current failure counter was
+// recorded against (beta takes precedence over alpha), or "" if not recorded.
+func getErrorSecretName(service *corev1.Service) string {
+	name := service.Annotations[api.ServingCertErrorNameAnnotation]
+	if len(name) == 0 {
+		name = service.Annotations[api.AlphaServingCertErrorNameAnnotation]
+	}
+	return name
+}
+
+func (sc *serviceServingCertController) requiresCertGeneration(service *corev1.Service) bool {
+	// check the secret since it could not have been created yet
+	secretName := currentSecretName(service)
+	if len(secretName) == 0 {
+		return false
 	}
 
 	secret, err := sc.secretLister.Secrets(service.Namespace).Get(secretName)
@@ -259,12 +287,9 @@ func (sc *serviceServingCertController) requiresCertGeneration(service *corev1.S
 // ignores the failure counter, so it reflects the true current state even for a
 // service that previously exhausted maxRetries.
 func (sc *serviceServingCertController) servingCertSatisfied(service *corev1.Service) bool {
-	secretName := service.Annotations[api.ServingCertSecretAnnotation]
+	secretName := currentSecretName(service)
 	if len(secretName) == 0 {
-		secretName = service.Annotations[api.AlphaServingCertSecretAnnotation]
-		if len(secretName) == 0 {
-			return false
-		}
+		return false
 	}
 
 	secret, err := sc.secretLister.Secrets(service.Namespace).Get(secretName)
@@ -302,12 +327,20 @@ func (sc *serviceServingCertController) clearErrorAnnotations(ctx context.Contex
 		return nil
 	}
 	serviceCopy := sharedService.DeepCopy()
-	delete(serviceCopy.Annotations, api.AlphaServingCertErrorAnnotation)
-	delete(serviceCopy.Annotations, api.AlphaServingCertErrorNumAnnotation)
-	delete(serviceCopy.Annotations, api.ServingCertErrorAnnotation)
-	delete(serviceCopy.Annotations, api.ServingCertErrorNumAnnotation)
+	deleteErrorAnnotations(serviceCopy)
 	_, err := sc.serviceClient.Services(serviceCopy.Namespace).Update(ctx, serviceCopy, metav1.UpdateOptions{})
 	return err
+}
+
+// deleteErrorAnnotations removes all serving-cert error annotations (message,
+// failure counter, and the recorded secret name) in both the alpha and beta forms.
+func deleteErrorAnnotations(service *corev1.Service) {
+	delete(service.Annotations, api.AlphaServingCertErrorAnnotation)
+	delete(service.Annotations, api.AlphaServingCertErrorNumAnnotation)
+	delete(service.Annotations, api.AlphaServingCertErrorNameAnnotation)
+	delete(service.Annotations, api.ServingCertErrorAnnotation)
+	delete(service.Annotations, api.ServingCertErrorNumAnnotation)
+	delete(service.Annotations, api.ServingCertErrorNameAnnotation)
 }
 
 // Returns false if pre-existing secret is appropriate for service and the current CA,
@@ -394,10 +427,7 @@ func (sc *serviceServingCertController) updateServiceFailure(ctx context.Context
 func (sc *serviceServingCertController) resetServiceAnnotations(service *corev1.Service) {
 	service.Annotations[api.AlphaServingCertCreatedByAnnotation] = sc.commonName()
 	service.Annotations[api.ServingCertCreatedByAnnotation] = sc.commonName()
-	delete(service.Annotations, api.AlphaServingCertErrorAnnotation)
-	delete(service.Annotations, api.AlphaServingCertErrorNumAnnotation)
-	delete(service.Annotations, api.ServingCertErrorAnnotation)
-	delete(service.Annotations, api.ServingCertErrorNumAnnotation)
+	deleteErrorAnnotations(service)
 }
 
 func ownerRef(service *corev1.Service) metav1.OwnerReference {
@@ -461,9 +491,22 @@ func setErrAnnotation(service *corev1.Service, err error) {
 }
 
 func incrementFailureNumAnnotation(service *corev1.Service) {
-	numFailure := strconv.Itoa(getNumFailures(service) + 1)
+	// Failures are counted per target secret name. If the service now points at a
+	// different name than the one the counter was recorded against, start a fresh
+	// retry budget for the new target rather than inheriting the old count.
+	// See OCPBUGS-153180.
+	secretName := currentSecretName(service)
+	numFailures := 1
+	if getErrorSecretName(service) == secretName {
+		numFailures = getNumFailures(service) + 1
+	}
+	numFailure := strconv.Itoa(numFailures)
 	service.Annotations[api.ServingCertErrorNumAnnotation] = numFailure
 	service.Annotations[api.AlphaServingCertErrorNumAnnotation] = numFailure
+	// Record the secret name this failure counter pertains to, so a later change
+	// to the secret-name annotation can be detected and the counter reset.
+	service.Annotations[api.ServingCertErrorNameAnnotation] = secretName
+	service.Annotations[api.AlphaServingCertErrorNameAnnotation] = secretName
 }
 
 func uidsEqual(secret *corev1.Secret, service *corev1.Service) bool {
