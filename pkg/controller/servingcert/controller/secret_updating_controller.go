@@ -73,7 +73,7 @@ func NewServiceServingCertUpdateController(
 		WithSync(sc.Sync)
 
 	if sc.configurablePKIEnabled {
-		sc.pkiProvider = pki.NewListerPKIProfileProvider(configInformers.Config().V1alpha1().PKIs().Lister(), "cluster")
+		sc.pkiProvider = pki.NewListerConfigProvider(configInformers.Config().V1alpha1().PKIs().Lister(), "cluster")
 		f.WithBareInformers(configInformers.Config().V1alpha1().PKIs().Informer())
 	}
 

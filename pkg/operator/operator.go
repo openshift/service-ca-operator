@@ -40,7 +40,7 @@ type serviceCAOperator struct {
 	signingCertificateLifetime time.Duration
 
 	enabledFeatureGates map[string]bool
-	pkiProvider         pki.PKIProfileProvider
+	pkiProvider         pki.ConfigProvider
 }
 
 func NewServiceCAOperator(
@@ -83,7 +83,7 @@ func NewServiceCAOperator(
 	}
 	if c.enabledFeatureGates["ConfigurablePKI"] {
 		syncInformers = append(syncInformers, configInformers.Config().V1alpha1().PKIs().Informer())
-		c.pkiProvider = pki.NewListerPKIProfileProvider(configInformers.Config().V1alpha1().PKIs().Lister(), "cluster")
+		c.pkiProvider = pki.NewListerConfigProvider(configInformers.Config().V1alpha1().PKIs().Lister(), "cluster")
 	}
 
 	return factory.New().

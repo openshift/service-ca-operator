@@ -292,3 +292,67 @@ func TestCreateIntermediateCACert(t *testing.T) {
 		t.Fatalf("Expected intermediate CA cert serial number to differ from serial number of target CA cert")
 	}
 }
+
+// TestCreateIntermediateCACertMixedKeyTypes checks that bridge
+// certificates can be signed when the target CA cert and signing CA use
+// different key types, e.g. rotating a legacy RSA signing CA to an ECDSA
+// key selected by a configurable PKI profile. The template copied from
+// the target CA cert retains its original signature algorithm, so the
+// intermediate CA cert must not inherit it.
+func TestCreateIntermediateCACertMixedKeyTypes(t *testing.T) {
+	ecdsaKeyGen, err := crypto.NewECDSAKeyPairGenerator(crypto.P384)
+	if err != nil {
+		t.Fatalf("error creating an ecdsa key generator: %v", err)
+	}
+
+	newECDSACA := func(t *testing.T, name string) *crypto.TLSCertificateConfig {
+		t.Helper()
+		caConfig, err := crypto.NewSigningCertificate(name, ecdsaKeyGen, crypto.WithLifetime(signingCertificateLifetime))
+		if err != nil {
+			t.Fatalf("error generating an ecdsa ca: %v", err)
+		}
+		return caConfig
+	}
+	newRSACA := func(t *testing.T, name string) *crypto.TLSCertificateConfig {
+		t.Helper()
+		caConfig, err := crypto.MakeSelfSignedCAConfig(name, signingCertificateLifetime)
+		if err != nil {
+			t.Fatalf("error generating an rsa ca: %v", err)
+		}
+		return caConfig
+	}
+
+	testCases := []struct {
+		name      string
+		targetCA  func(t *testing.T, name string) *crypto.TLSCertificateConfig
+		signingCA func(t *testing.T, name string) *crypto.TLSCertificateConfig
+	}{{
+		name:      "rsa target signed by ecdsa ca",
+		targetCA:  newRSACA,
+		signingCA: newECDSACA,
+	}, {
+		name:      "ecdsa target signed by rsa ca",
+		targetCA:  newECDSACA,
+		signingCA: newRSACA,
+	}, {
+		name:      "rsa target signed by rsa ca",
+		targetCA:  newRSACA,
+		signingCA: newRSACA,
+	}}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			targetCAConfig := tc.targetCA(t, "target-ca")
+			signingCAConfig := tc.signingCA(t, "signing-ca")
+
+			intermediateCACert, err := createIntermediateCACert(targetCAConfig.Certs[0], signingCAConfig.Certs[0], signingCAConfig.Key.(gocrypto.Signer), nil)
+			if err != nil {
+				t.Fatalf("Failed to create intermediate CA cert: %v", err)
+			}
+
+			if err := intermediateCACert.CheckSignatureFrom(signingCAConfig.Certs[0]); err != nil {
+				t.Fatalf("Intermediate CA cert is not validly signed by the signing CA: %v", err)
+			}
+		})
+	}
+}

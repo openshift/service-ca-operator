@@ -140,6 +140,18 @@ func (c *serviceCAOperator) manageSignerCA(ctx context.Context, rawUnsupportedSe
 	return mod, err
 }
 
+// resolveCertificateConfig resolves the certificate configuration for the
+// given certificate type and name from the PKI config provider. A missing
+// PKI resource is an error: the caller fails closed rather than substituting
+// defaults.
+func resolveCertificateConfig(provider pki.ConfigProvider, certType pki.CertificateType, name string) (pki.ResolvedCertificateConfig, error) {
+	spec, err := provider.Config()
+	if err != nil {
+		return pki.ResolvedCertificateConfig{}, fmt.Errorf("failed to resolve PKI certificate config: %w", err)
+	}
+	return pki.ResolveCertificateConfig(spec.Certificates, certType, name)
+}
+
 // initializeSigningSecret updates the provided secret with the
 // PEM-encoded certificate and private key of a new self-signed
 // CA. The duration, if non-zero, will be used to set the
@@ -150,34 +162,20 @@ func (c *serviceCAOperator) initializeSigningSecret(secret *corev1.Secret, durat
 
 	var ca *crypto.TLSCertificateConfig
 	var err error
-	// When configurable PKI is enabled, attempt to resolve a certificate
-	// config from the PKI profile. A nil config (Unmanaged mode) means
-	// no custom key configuration is active, so fall through to the
-	// legacy code path.
+	// When configurable PKI is enabled, resolve a certificate config from
+	// the PKI resource; a missing or invalid resource fails closed.
 	if c.enabledFeatureGates["ConfigurablePKI"] {
-		var certificateCfg *pki.CertificateConfig
-		certificateCfg, err = pki.ResolveCertificateConfig(c.pkiProvider, pki.CertificateTypeSigner, "service-ca.service-serving-signer")
-		// TODO: This NotFound fallback may be temporary while ConfigurablePKI
-		// is in tech preview. Once the installer provides the initial "cluster"
-		// PKI resource, this fallback may no longer be needed.
-		if apierrors.IsNotFound(err) {
-			klog.V(2).Infof("PKI resource not found, using default PKI profile")
-			defaultProfile := pki.DefaultPKIProfile()
-			defaultProvider := pki.NewStaticPKIProfileProvider(&defaultProfile)
-			certificateCfg, err = pki.ResolveCertificateConfig(defaultProvider, pki.CertificateTypeSigner, "service-ca.service-serving-signer")
-		}
+		certificateCfg, err := resolveCertificateConfig(c.pkiProvider, pki.CertificateTypeCA, "openshift.io/service-ca.service-server-ca")
 		if err != nil {
-			return fmt.Errorf("failed to resolve PKI certificate config: %w", err)
+			return err
 		}
-		if certificateCfg != nil {
-			ca, err = crypto.NewSigningCertificate(name, certificateCfg.Key, crypto.WithLifetime(lifetime))
-			if err != nil {
-				return err
-			}
+		ca, err = crypto.NewSigningCertificate(name, certificateCfg.Key, crypto.WithLifetime(lifetime))
+		if err != nil {
+			return err
 		}
 	}
 	// Fall back to legacy cert generation when configurable PKI is
-	// disabled or the PKI profile is Unmanaged (nil config).
+	// disabled.
 	if ca == nil {
 		ca, err = crypto.MakeSelfSignedCAConfig(name, lifetime)
 	}
