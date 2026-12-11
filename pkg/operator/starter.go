@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
@@ -14,6 +16,7 @@ import (
 	features "github.com/openshift/api/features"
 	operatorv1 "github.com/openshift/api/operator/v1"
 	configv1client "github.com/openshift/client-go/config/clientset/versioned"
+	configv1typed "github.com/openshift/client-go/config/clientset/versioned/typed/config/v1"
 	configv1informers "github.com/openshift/client-go/config/informers/externalversions"
 	operatorv1client "github.com/openshift/client-go/operator/clientset/versioned"
 	operatorv1informers "github.com/openshift/client-go/operator/informers/externalversions"
@@ -70,6 +73,8 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 	}
 
 	versionGetter := status.NewVersionGetter()
+
+	seedVersionGetter(ctx, configClient.ConfigV1().ClusterOperators(), versionGetter)
 
 	clusterOperatorStatus := status.NewClusterOperatorStatusController(
 		clusterOperatorName,
@@ -205,4 +210,28 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 
 	<-stopChan
 	return nil
+}
+
+// seedVersionGetter seeds versionGetter with the operator version persisted in
+// the ClusterOperator status by previous operator processes. The version getter
+// is otherwise process-local and could never observe an upgrade of this
+// operator: it is empty until the first completed sync sets it to the version
+// of the current process, which makes any version-mismatch hold in syncStatus
+// dead code (OCPBUGS-86819). A missing ClusterOperator (fresh install) or a
+// read error leaves the getter empty, which keeps the hold disabled and
+// preserves install behavior.
+func seedVersionGetter(ctx context.Context, clusterOperators configv1typed.ClusterOperatorInterface, versionGetter status.VersionGetter) {
+	clusterOperator, err := clusterOperators.Get(ctx, clusterOperatorName, metav1.GetOptions{})
+	if err != nil {
+		if !apierrors.IsNotFound(err) {
+			// A missing ClusterOperator is a fresh install, but any other read
+			// failure silently disables the upgrade hold in syncStatus: leave a
+			// breadcrumb. OCPBUGS-86819.
+			klog.Warningf("Unable to seed the operator version from clusteroperator/%s: %v", clusterOperatorName, err)
+		}
+		return
+	}
+	if version := persistedOperatorVersion(clusterOperator); version != "" {
+		versionGetter.SetVersion("operator", version)
+	}
 }
