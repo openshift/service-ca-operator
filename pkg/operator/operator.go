@@ -120,7 +120,7 @@ func (c *serviceCAOperator) Sync(ctx context.Context, syncCtx factory.SyncContex
 			if err != nil {
 				return fmt.Errorf("error listing deployments in %s: %v", operatorclient.TargetNamespace, err)
 			}
-			c.syncStatus(operatorConfigCopy, existingDeployments, targetDeploymentNames)
+			c.syncStatus(operatorConfig, operatorConfigCopy, existingDeployments, targetDeploymentNames)
 		}
 		setUpgradeableTrue(operatorConfigCopy, "AsExpected")
 		c.updateStatus(ctx, operatorConfigCopy)

@@ -7,9 +7,39 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/util/sets"
 
+	configv1 "github.com/openshift/api/config/v1"
 	operatorv1 "github.com/openshift/api/operator/v1"
 	"github.com/openshift/library-go/pkg/operator/v1helpers"
 )
+
+// upgradeInProgressReason marks Progressing conditions that describe an operator
+// upgrade rather than an operand rollout, mirroring cluster-olm-operator#173 so
+// consumers see a consistent reason across operators (OCPBUGS-86819).
+const upgradeInProgressReason = "UpgradeInProgress"
+
+// persistedOperatorVersion returns the operator version carried in the
+// ClusterOperator status, or "" when none has been persisted yet.
+func persistedOperatorVersion(clusterOperator *configv1.ClusterOperator) string {
+	for _, version := range clusterOperator.Status.Versions {
+		if version.Name == "operator" {
+			return version.Version
+		}
+	}
+	return ""
+}
+
+// hasPersistedUpgradeInProgress reports whether the operator config, as last
+// persisted by a previous sync, carries the upgrade-hold Progressing=True
+// condition. syncStatus advances the version getter only after this
+// confirmation so a failed status write retries the hold instead of silently
+// stamping the new version and never advertising the upgrade window
+// (OCPBUGS-86819).
+func hasPersistedUpgradeInProgress(operatorConfig *operatorv1.ServiceCA) bool {
+	condition := v1helpers.FindOperatorCondition(operatorConfig.Status.Conditions, operatorv1.OperatorStatusTypeProgressing)
+	return condition != nil &&
+		condition.Status == operatorv1.ConditionTrue &&
+		condition.Reason == upgradeInProgressReason
+}
 
 func setDegradedTrue(operatorConfig *operatorv1.ServiceCA, reason, message string) {
 	v1helpers.SetOperatorCondition(&operatorConfig.Status.Conditions,
@@ -96,10 +126,20 @@ func isDeploymentStatusComplete(deploy appsv1.Deployment) bool {
 		deploy.Status.ObservedGeneration >= deploy.Generation
 }
 
-func (c *serviceCAOperator) syncStatus(operatorConfigCopy *operatorv1.ServiceCA, existingDeployments *appsv1.DeploymentList, targetDeploymentNames sets.String) {
+// syncStatus computes the operator conditions for this sync. operatorConfig is
+// the operator config as last persisted (and observed through the informer);
+// operatorConfigCopy is the same object mutated with the conditions this sync
+// produces.
+func (c *serviceCAOperator) syncStatus(operatorConfig, operatorConfigCopy *operatorv1.ServiceCA, existingDeployments *appsv1.DeploymentList, targetDeploymentNames sets.String) {
 	versionUpdatable := true
 	versionUpdatableAndDeploymentsComplete := true
 	statusMsg := ""
+	// The operator version is seeded at startup from the ClusterOperator status
+	// persisted by previous processes (OCPBUGS-86819); when it differs from the
+	// version of this process, an operator upgrade is in flight and the status
+	// has not caught up yet.
+	storedOperatorVersion := c.versionGetter.GetVersions()["operator"]
+	runningOperatorVersion := os.Getenv(operatorVersionEnvName)
 	existingDeploymentNames := sets.String{}
 	for _, dep := range existingDeployments.Items {
 		existingDeploymentNames.Insert(dep.Name)
@@ -145,8 +185,24 @@ func (c *serviceCAOperator) syncStatus(operatorConfigCopy *operatorv1.ServiceCA,
 	if versionUpdatableAndDeploymentsComplete {
 		reason := "ManagedDeploymentsCompleteAndUpdated"
 		setAvailableTrue(operatorConfigCopy, reason)
-		setProgressingFalse(operatorConfigCopy, reason, "All service-ca-operator deployments updated")
-		c.setVersion()
+		if storedOperatorVersion != "" && storedOperatorVersion != runningOperatorVersion {
+			// Upgrade in flight: the deployments already run the version of this
+			// process, but the ClusterOperator status still reports the version
+			// persisted by the previous process. Hold Progressing=True (mirroring
+			// cluster-olm-operator#173) and advance the version getter only once a
+			// previous sync's hold condition is confirmed persisted in the
+			// operator config, so the version lands together with an observable
+			// Progressing=True instead of skipping the upgrade window when a
+			// status write fails. OCPBUGS-86819.
+			setProgressingTrue(operatorConfigCopy, upgradeInProgressReason,
+				fmt.Sprintf("Progressing towards operator version %s", runningOperatorVersion))
+			if hasPersistedUpgradeInProgress(operatorConfig) {
+				c.setVersion()
+			}
+		} else {
+			setProgressingFalse(operatorConfigCopy, reason, "All service-ca-operator deployments updated")
+			c.setVersion()
+		}
 		return
 	}
 	// No instances of previous deployments,
