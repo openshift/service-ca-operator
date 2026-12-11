@@ -78,12 +78,24 @@ func findCondition(conditions []operatorv1.OperatorCondition, conditionType stri
 	return nil
 }
 
+// operatorConfigWithUpgradeInProgress models the operator config as persisted
+// by a sync whose upgrade hold landed: Progressing=True with the upgrade
+// reason.
+func operatorConfigWithUpgradeInProgress(message string) *operatorv1.ServiceCA {
+	operatorConfig := &operatorv1.ServiceCA{}
+	setProgressingTrue(operatorConfig, upgradeInProgressReason, message)
+	return operatorConfig
+}
+
 // TestSyncStatusUpgradeHold verifies that a version mismatch between the
 // operator version persisted in the ClusterOperator status and the version of
-// the running process holds Progressing=True until the new version has landed
-// and been confirmed by a subsequent sync (OCPBUGS-86819). The persisted
-// version always enters through the real startup seeding path so a regression
-// in the seeding cannot hide behind a hand-loaded getter.
+// the running process holds Progressing=True until a previous sync's hold
+// condition is confirmed persisted in the operator config; only then does the
+// new version land together with it, and once the versions match the sync
+// reports Progressing=False (OCPBUGS-86819). The persisted version always
+// enters through the real startup seeding path so a regression in the seeding
+// cannot hide behind a hand-loaded getter, and each sync observes the previous
+// sync's conditions the way the informer does.
 func TestSyncStatusUpgradeHold(t *testing.T) {
 	const (
 		previousVersion = "4.21.0-previous"
@@ -95,44 +107,117 @@ func TestSyncStatusUpgradeHold(t *testing.T) {
 		reason  string
 		message string
 		version string
+		// persisted reports whether this sync's status write is observed by
+		// the next sync. A false value models a failed write (or an informer
+		// that has not caught up): the next sync must retry the hold instead
+		// of advancing the version.
+		persisted bool
 	}
 
 	notFoundErr := apierrors.NewNotFound(schema.GroupResource{Group: "config.openshift.io", Resource: "clusteroperators"}, clusterOperatorName)
 
 	testCases := []struct {
-		name     string
-		seed     *configv1.ClusterOperator // ClusterOperator the getter is seeded from at startup; nil means not found (install)
-		seedErr  error
-		deploy   *appsv1.Deployment
-		expected []syncExpectations // one entry per consecutive sync
+		name          string
+		seed          *configv1.ClusterOperator // ClusterOperator the getter is seeded from at startup; nil means not found (install)
+		seedErr       error
+		deploy        *appsv1.Deployment
+		initialConfig *operatorv1.ServiceCA // operator config as last persisted before the first sync; nil means no conditions
+		expected      []syncExpectations    // one entry per consecutive sync
 	}{
 		{
-			name:   "upgrade with deployments already complete keeps progressing true and lands the version together with it",
+			name:   "upgrade with deployments already complete holds progressing true without landing the version",
 			seed:   clusterOperatorWithVersions(configv1.OperandVersion{Name: "operator", Version: previousVersion}),
 			deploy: completeDeployment(),
 			expected: []syncExpectations{{
-				status:  operatorv1.ConditionTrue,
-				reason:  upgradeInProgressReason,
-				message: "Progressing towards operator version " + currentVersion,
-				version: currentVersion,
+				status:    operatorv1.ConditionTrue,
+				reason:    upgradeInProgressReason,
+				message:   "Progressing towards operator version " + currentVersion,
+				version:   previousVersion,
+				persisted: true,
 			}},
 		},
 		{
-			name:   "upgrade progressing ends on the confirming sync after the version lands",
+			name:   "upgrade lands the version once the hold condition is confirmed, then reports false",
 			seed:   clusterOperatorWithVersions(configv1.OperandVersion{Name: "operator", Version: previousVersion}),
 			deploy: completeDeployment(),
 			expected: []syncExpectations{
 				{
-					status:  operatorv1.ConditionTrue,
-					reason:  upgradeInProgressReason,
-					message: "Progressing towards operator version " + currentVersion,
-					version: currentVersion,
+					status:    operatorv1.ConditionTrue,
+					reason:    upgradeInProgressReason,
+					message:   "Progressing towards operator version " + currentVersion,
+					version:   previousVersion,
+					persisted: true,
 				},
 				{
-					status:  operatorv1.ConditionFalse,
-					reason:  "ManagedDeploymentsCompleteAndUpdated",
-					message: "All service-ca-operator deployments updated",
-					version: currentVersion,
+					status:    operatorv1.ConditionTrue,
+					reason:    upgradeInProgressReason,
+					message:   "Progressing towards operator version " + currentVersion,
+					version:   currentVersion,
+					persisted: true,
+				},
+				{
+					status:    operatorv1.ConditionFalse,
+					reason:    "ManagedDeploymentsCompleteAndUpdated",
+					message:   "All service-ca-operator deployments updated",
+					version:   currentVersion,
+					persisted: true,
+				},
+			},
+		},
+		{
+			name:   "a failed status write retries the hold instead of landing the version",
+			seed:   clusterOperatorWithVersions(configv1.OperandVersion{Name: "operator", Version: previousVersion}),
+			deploy: completeDeployment(),
+			expected: []syncExpectations{
+				{
+					status:    operatorv1.ConditionTrue,
+					reason:    upgradeInProgressReason,
+					message:   "Progressing towards operator version " + currentVersion,
+					version:   previousVersion,
+					persisted: false, // the write never lands
+				},
+				{
+					status:    operatorv1.ConditionTrue,
+					reason:    upgradeInProgressReason,
+					message:   "Progressing towards operator version " + currentVersion,
+					version:   previousVersion,
+					persisted: true,
+				},
+				{
+					status:    operatorv1.ConditionTrue,
+					reason:    upgradeInProgressReason,
+					message:   "Progressing towards operator version " + currentVersion,
+					version:   currentVersion,
+					persisted: true,
+				},
+				{
+					status:    operatorv1.ConditionFalse,
+					reason:    "ManagedDeploymentsCompleteAndUpdated",
+					message:   "All service-ca-operator deployments updated",
+					version:   currentVersion,
+					persisted: true,
+				},
+			},
+		},
+		{
+			name:          "restart while a persisted hold is visible confirms on the first sync and lands the version with it",
+			seed:          clusterOperatorWithVersions(configv1.OperandVersion{Name: "operator", Version: previousVersion}),
+			deploy:        completeDeployment(),
+			initialConfig: operatorConfigWithUpgradeInProgress("Progressing towards operator version " + currentVersion),
+			expected: []syncExpectations{
+				{
+					status:    operatorv1.ConditionTrue,
+					reason:    upgradeInProgressReason,
+					message:   "Progressing towards operator version " + currentVersion,
+					version:   currentVersion,
+					persisted: true,
+				},
+				{
+					status:    operatorv1.ConditionFalse,
+					reason:    "ManagedDeploymentsCompleteAndUpdated",
+					message:   "All service-ca-operator deployments updated",
+					version:   currentVersion,
+					persisted: true,
 				},
 			},
 		},
@@ -141,10 +226,11 @@ func TestSyncStatusUpgradeHold(t *testing.T) {
 			seedErr: notFoundErr,
 			deploy:  completeDeployment(),
 			expected: []syncExpectations{{
-				status:  operatorv1.ConditionFalse,
-				reason:  "ManagedDeploymentsCompleteAndUpdated",
-				message: "All service-ca-operator deployments updated",
-				version: currentVersion,
+				status:    operatorv1.ConditionFalse,
+				reason:    "ManagedDeploymentsCompleteAndUpdated",
+				message:   "All service-ca-operator deployments updated",
+				version:   currentVersion,
+				persisted: true,
 			}},
 		},
 		{
@@ -152,10 +238,11 @@ func TestSyncStatusUpgradeHold(t *testing.T) {
 			seedErr: notFoundErr,
 			deploy:  creatingDeployment(),
 			expected: []syncExpectations{{
-				status:  operatorv1.ConditionTrue,
-				reason:  "ManagedDeploymentsAvailableAndUpdated",
-				message: "\nservice-ca is creating replicas.",
-				version: currentVersion,
+				status:    operatorv1.ConditionTrue,
+				reason:    "ManagedDeploymentsAvailableAndUpdated",
+				message:   "\nservice-ca is creating replicas.",
+				version:   currentVersion,
+				persisted: true,
 			}},
 		},
 		{
@@ -163,10 +250,11 @@ func TestSyncStatusUpgradeHold(t *testing.T) {
 			seed:   clusterOperatorWithVersions(configv1.OperandVersion{Name: "operator", Version: previousVersion}),
 			deploy: updatingDeployment(),
 			expected: []syncExpectations{{
-				status:  operatorv1.ConditionTrue,
-				reason:  "ManagedDeploymentsAvailable",
-				message: "\nservice-ca is updating",
-				version: previousVersion,
+				status:    operatorv1.ConditionTrue,
+				reason:    "ManagedDeploymentsAvailable",
+				message:   "\nservice-ca is updating",
+				version:   previousVersion,
+				persisted: true,
 			}},
 		},
 		{
@@ -174,10 +262,11 @@ func TestSyncStatusUpgradeHold(t *testing.T) {
 			seed:   clusterOperatorWithVersions(configv1.OperandVersion{Name: "operator", Version: currentVersion}),
 			deploy: completeDeployment(),
 			expected: []syncExpectations{{
-				status:  operatorv1.ConditionFalse,
-				reason:  "ManagedDeploymentsCompleteAndUpdated",
-				message: "All service-ca-operator deployments updated",
-				version: currentVersion,
+				status:    operatorv1.ConditionFalse,
+				reason:    "ManagedDeploymentsCompleteAndUpdated",
+				message:   "All service-ca-operator deployments updated",
+				version:   currentVersion,
+				persisted: true,
 			}},
 		},
 	}
@@ -187,17 +276,25 @@ func TestSyncStatusUpgradeHold(t *testing.T) {
 			t.Setenv(operatorVersionEnvName, currentVersion)
 
 			versionGetter := status.NewVersionGetter()
-			seedVersionGetter(context.Background(), &fakeClusterOperatorClient{clusterOperator: test.seed, err: test.seedErr}, versionGetter)
+			seedVersionGetter(context.Background(), seedReadTimeout, &fakeClusterOperatorClient{clusterOperator: test.seed, err: test.seedErr}, versionGetter)
 
 			syncOperator := &serviceCAOperator{versionGetter: versionGetter}
 			deployments := deploymentList(test.deploy)
 			targetNames := sets.NewString(testDeploymentName)
 
-			for sync, expected := range test.expected {
-				operatorConfigCopy := &operatorv1.ServiceCA{}
-				syncOperator.syncStatus(operatorConfigCopy, deployments, targetNames)
+			// The operator config the informer serves to each sync: threaded
+			// forward from the previous sync whenever its status write
+			// persisted, the way the real lister observes the write.
+			input := test.initialConfig
+			if input == nil {
+				input = &operatorv1.ServiceCA{}
+			}
 
-				progressing := findCondition(operatorConfigCopy.Status.Conditions, operatorv1.OperatorStatusTypeProgressing)
+			for sync, expected := range test.expected {
+				produced := input.DeepCopy()
+				syncOperator.syncStatus(input, produced, deployments, targetNames)
+
+				progressing := findCondition(produced.Status.Conditions, operatorv1.OperatorStatusTypeProgressing)
 				if progressing == nil {
 					t.Fatalf("sync %d: no Progressing condition was set", sync+1)
 				}
@@ -210,12 +307,16 @@ func TestSyncStatusUpgradeHold(t *testing.T) {
 				if progressing.Message != expected.message {
 					t.Errorf("sync %d: expected Progressing message %q, got %q", sync+1, expected.message, progressing.Message)
 				}
-				available := findCondition(operatorConfigCopy.Status.Conditions, operatorv1.OperatorStatusTypeAvailable)
+				available := findCondition(produced.Status.Conditions, operatorv1.OperatorStatusTypeAvailable)
 				if available == nil || available.Status != operatorv1.ConditionTrue {
 					t.Errorf("sync %d: expected Available=True, got %+v", sync+1, available)
 				}
 				if version := versionGetter.GetVersions()["operator"]; version != expected.version {
 					t.Errorf("sync %d: expected reported operator version %q, got %q", sync+1, expected.version, version)
+				}
+
+				if expected.persisted {
+					input = produced
 				}
 			}
 		})

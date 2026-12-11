@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	configv1 "github.com/openshift/api/config/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -80,7 +81,7 @@ func TestSeedVersionGetter(t *testing.T) {
 	for _, test := range testCases {
 		t.Run(test.name, func(t *testing.T) {
 			versionGetter := status.NewVersionGetter()
-			seedVersionGetter(context.Background(), &fakeClusterOperatorClient{clusterOperator: test.clusterOperator, err: test.err}, versionGetter)
+			seedVersionGetter(context.Background(), seedReadTimeout, &fakeClusterOperatorClient{clusterOperator: test.clusterOperator, err: test.err}, versionGetter)
 
 			versions := versionGetter.GetVersions()
 			if len(versions) != len(test.expectedVersions) {
@@ -92,5 +93,26 @@ func TestSeedVersionGetter(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// blockingClusterOperatorClient models an apiserver read that never returns:
+// it waits for the request context to be done and reports that instead.
+type blockingClusterOperatorClient struct {
+	configv1client.ClusterOperatorInterface
+}
+
+func (f *blockingClusterOperatorClient) Get(ctx context.Context, name string, opts metav1.GetOptions) (*configv1.ClusterOperator, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestSeedVersionGetterDoesNotBlockStartup(t *testing.T) {
+	versionGetter := status.NewVersionGetter()
+
+	seedVersionGetter(context.Background(), 10*time.Millisecond, &blockingClusterOperatorClient{}, versionGetter)
+
+	if versions := versionGetter.GetVersions(); len(versions) != 0 {
+		t.Errorf("a stalled seed read must leave the getter empty, got %v", versions)
 	}
 }

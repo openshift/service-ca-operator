@@ -35,6 +35,11 @@ const (
 	resyncDuration         = 10 * time.Minute
 	clusterOperatorName    = "service-ca"
 	operatorVersionEnvName = "OPERATOR_IMAGE_VERSION"
+
+	// seedReadTimeout bounds the startup read of the persisted operator
+	// version: the read runs before informers and controllers start, so a
+	// stalled apiserver must not hold up operator startup behind it.
+	seedReadTimeout = 5 * time.Second
 )
 
 var targetDeploymentNames = sets.NewString(api.ServiceCADeploymentName)
@@ -74,7 +79,7 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 
 	versionGetter := status.NewVersionGetter()
 
-	seedVersionGetter(ctx, configClient.ConfigV1().ClusterOperators(), versionGetter)
+	seedVersionGetter(ctx, seedReadTimeout, configClient.ConfigV1().ClusterOperators(), versionGetter)
 
 	clusterOperatorStatus := status.NewClusterOperatorStatusController(
 		clusterOperatorName,
@@ -217,11 +222,13 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 // is otherwise process-local and could never observe an upgrade of this
 // operator: it is empty until the first completed sync sets it to the version
 // of the current process, which makes any version-mismatch hold in syncStatus
-// dead code (OCPBUGS-86819). A missing ClusterOperator (fresh install) or a
-// read error leaves the getter empty, which keeps the hold disabled and
-// preserves install behavior.
-func seedVersionGetter(ctx context.Context, clusterOperators configv1typed.ClusterOperatorInterface, versionGetter status.VersionGetter) {
-	clusterOperator, err := clusterOperators.Get(ctx, clusterOperatorName, metav1.GetOptions{})
+// dead code (OCPBUGS-86819). A missing ClusterOperator (fresh install), a read
+// error, or the read outstaying its deadline leaves the getter empty, which
+// keeps the hold disabled and preserves install behavior.
+func seedVersionGetter(ctx context.Context, timeout time.Duration, clusterOperators configv1typed.ClusterOperatorInterface, versionGetter status.VersionGetter) {
+	readCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	clusterOperator, err := clusterOperators.Get(readCtx, clusterOperatorName, metav1.GetOptions{})
 	if err != nil {
 		if !apierrors.IsNotFound(err) {
 			// A missing ClusterOperator is a fresh install, but any other read
