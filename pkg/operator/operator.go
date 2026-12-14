@@ -2,6 +2,7 @@ package operator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -111,6 +112,7 @@ func (c *serviceCAOperator) Sync(ctx context.Context, syncCtx factory.SyncContex
 		return nil
 	case operatorv1.Managed:
 		// This is to push out deployments but does not handle deployment generation like it used to. It may need tweaking.
+		versionAdvanced := false
 		err := c.syncControllers(ctx, operatorConfigCopy, infrastructure)
 		if err != nil {
 			setDegradedTrue(operatorConfigCopy, "OperatorSyncLoopError", err.Error())
@@ -120,18 +122,27 @@ func (c *serviceCAOperator) Sync(ctx context.Context, syncCtx factory.SyncContex
 			if err != nil {
 				return fmt.Errorf("error listing deployments in %s: %v", operatorclient.TargetNamespace, err)
 			}
+			versionBefore := c.versionGetter.GetVersions()["operator"]
 			c.syncStatus(operatorConfig, operatorConfigCopy, existingDeployments, targetDeploymentNames)
+			versionAdvanced = c.versionGetter.GetVersions()["operator"] != versionBefore
 		}
 		setUpgradeableTrue(operatorConfigCopy, "AsExpected")
-		c.updateStatus(ctx, operatorConfigCopy)
-		return err
+		statusErr := c.updateStatus(ctx, operatorConfigCopy)
+		if versionAdvanced && statusErr == nil {
+			// The confirming sync changes only the version getter: the ServiceCA
+			// status it produces is unchanged, so no watch event would otherwise
+			// trigger the sync that reports Progressing=False. OCPBUGS-86819.
+			syncCtx.Queue().Add(factory.DefaultQueueKey)
+		}
+		return errors.Join(err, statusErr)
 	}
 	return nil
 }
 
-func (c serviceCAOperator) updateStatus(ctx context.Context, operatorConfig *operatorv1.ServiceCA) {
-	v1helpers.UpdateStatus(ctx, c.operatorClient, func(status *operatorv1.OperatorStatus) error {
+func (c serviceCAOperator) updateStatus(ctx context.Context, operatorConfig *operatorv1.ServiceCA) error {
+	_, _, err := v1helpers.UpdateStatus(ctx, c.operatorClient, func(status *operatorv1.OperatorStatus) error {
 		operatorConfig.Status.OperatorStatus.DeepCopyInto(status)
 		return nil
 	})
+	return err
 }
