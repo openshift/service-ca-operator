@@ -9,6 +9,8 @@ import (
 	"math/rand"
 	"os"
 	"reflect"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,6 +27,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes"
 	admissionregclient "k8s.io/client-go/kubernetes/typed/admissionregistration/v1"
 	"k8s.io/client-go/rest"
@@ -137,6 +140,12 @@ var _ = g.Describe("[sig-service-ca] service-ca-operator", func() {
 	g.Context("forced-ca-rotation", func() {
 		g.It("[Operator][Serial][Disruptive][Timeout:20m] should rotate CA when forced via operator config", func() {
 			testForcedCARotation(g.GinkgoTB())
+		})
+	})
+
+	g.Context("operator-pod-restart", func() {
+		g.It("[Operator][Serial][Disruptive][Timeout:20m] should keep the persisted operator version and not report an upgrade hold on restart", func() {
+			testOperatorPodRestart(g.GinkgoTB())
 		})
 	})
 
@@ -2425,4 +2434,243 @@ func pollForUpdatedConfigMapTB(t testing.TB, client *kubernetes.Clientset, names
 		return nil, err
 	}
 	return []byte(obj.(*v1.ConfigMap).Data[key]), nil
+}
+
+// getConfigClient returns a config clientset for e2e tests, using the same
+// kubeconfig resolution as getKubeClient.
+func getConfigClient() (*configclient.Clientset, error) {
+	confPath := "/tmp/admin.conf"
+	if conf := os.Getenv("KUBECONFIG"); conf != "" {
+		confPath = conf
+	}
+
+	config, err := clientcmd.BuildConfigFromFlags("", confPath)
+	if err != nil {
+		return nil, fmt.Errorf("error loading config: %w", err)
+	}
+	return configclient.NewForConfig(config)
+}
+
+// operatorRestartTestTimeout bounds waiting for the replacement operator pod to
+// take over: the leader election lease is released on graceful shutdown, so the
+// takeover is typically well under a minute, and the budget leaves room for a
+// full non-graceful lease expiry (137s lease duration + 26s retry period).
+const operatorRestartTestTimeout = 8 * time.Minute
+
+// operatorLeaseName is the leader-election lock the operator process holds.
+// Holding it is the only observable proof that a replacement pod has started
+// reconciling, since the deployment carries no readiness probe.
+const operatorLeaseName = "service-ca-operator-lock"
+
+// testOperatorPodRestart verifies the OCPBUGS-86819 seeding behavior live: a
+// plain operator restart (no version change) must not report the upgrade hold
+// and must keep the operator version persisted in the ClusterOperator status.
+func testOperatorPodRestart(t testing.TB) {
+	adminClient, err := getKubeClient()
+	if err != nil {
+		t.Fatalf("error getting kube client: %v", err)
+	}
+	configClient, err := getConfigClient()
+	if err != nil {
+		t.Fatalf("error getting config client: %v", err)
+	}
+	// Bound every API call below. wait.PollImmediate cannot interrupt a stalled
+	// callback, so without a deadline a hung List or Get would run past the
+	// restart budget and never reach the watch cleanup.
+	ctx, cancel := context.WithTimeout(context.Background(), operatorRestartTestTimeout+2*time.Minute)
+	defer cancel()
+
+	// The restart must start from a steady cluster so any later status change
+	// is attributable to the restart itself.
+	if err := waitForClusterOperatorAvailableNotProgressingNotDegraded(ctx, configClient.ConfigV1(), "service-ca"); err != nil {
+		t.Fatalf("error waiting for a steady service-ca ClusterOperator baseline: %v", err)
+	}
+	baseline, err := configClient.ConfigV1().ClusterOperators().Get(ctx, "service-ca", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("error reading the service-ca ClusterOperator: %v", err)
+	}
+	baselineVersion := ""
+	for _, version := range baseline.Status.Versions {
+		if version.Name == "operator" {
+			baselineVersion = version.Version
+		}
+	}
+	if baselineVersion == "" {
+		t.Fatal("the service-ca ClusterOperator reports no operator version to preserve")
+	}
+
+	pod, err := findOperatorPod(ctx, adminClient)
+	if err != nil {
+		t.Fatalf("error finding the service-ca-operator pod: %v", err)
+	}
+	oldPodUID := pod.UID
+
+	// Watch the ClusterOperator while the operator restarts: the upgrade hold
+	// can be shorter than any polling interval, so every observed Progressing
+	// condition is recorded instead of sampled.
+	//
+	// A single watch is not enough. The replacement can take the full lease
+	// expiry to take over, and the apiserver drops watches well before that, so
+	// reconnect from the last observed resourceVersion. A gap here would make
+	// "no hold observed" prove nothing, which is the failure mode this test
+	// exists to rule out.
+	observedProgressing := make([]configv1.ClusterOperatorStatusCondition, 0, 8)
+	observedMutex := &sync.Mutex{}
+	watchReconnects := 0
+	watchCtx, stopWatch := context.WithCancel(ctx)
+	defer stopWatch()
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		resourceVersion := baseline.ResourceVersion
+		for watchCtx.Err() == nil {
+			watcher, err := configClient.ConfigV1().ClusterOperators().Watch(watchCtx, metav1.ListOptions{
+				FieldSelector:   "metadata.name=service-ca",
+				ResourceVersion: resourceVersion,
+			})
+			if err != nil {
+				select {
+				case <-watchCtx.Done():
+				case <-time.After(time.Second):
+				}
+				continue
+			}
+			for event := range watcher.ResultChan() {
+				if event.Type == watch.Error {
+					// Usually an expired resourceVersion; resync from latest.
+					resourceVersion = ""
+					break
+				}
+				clusterOperator, ok := event.Object.(*configv1.ClusterOperator)
+				if !ok || clusterOperator.Name != "service-ca" {
+					continue
+				}
+				resourceVersion = clusterOperator.ResourceVersion
+				for _, condition := range clusterOperator.Status.Conditions {
+					if condition.Type != configv1.OperatorProgressing {
+						continue
+					}
+					observedMutex.Lock()
+					observedProgressing = append(observedProgressing, condition)
+					observedMutex.Unlock()
+				}
+			}
+			watcher.Stop()
+			if watchCtx.Err() == nil {
+				observedMutex.Lock()
+				watchReconnects++
+				observedMutex.Unlock()
+			}
+		}
+	}()
+
+	t.Logf("deleting the service-ca-operator pod %s to restart the operator", pod.Name)
+	if err := adminClient.CoreV1().Pods(pod.Namespace).Delete(ctx, pod.Name, metav1.DeleteOptions{}); err != nil {
+		t.Fatalf("error deleting the service-ca-operator pod: %v", err)
+	}
+
+	convergeErr := wait.PollImmediate(pollInterval, operatorRestartTestTimeout, func() (bool, error) {
+		replacement, err := findOperatorPod(ctx, adminClient)
+		if err != nil {
+			t.Logf("waiting for the replacement operator pod: %v", err)
+			return false, nil
+		}
+		if replacement.UID == oldPodUID || !isOperatorPodReady(replacement) {
+			return false, nil
+		}
+		// Ready is not enough. The deployment has no readiness probe and
+		// library-go only starts RunOperator after leader election, so a Ready
+		// replacement may not have reconciled anything yet. Without this gate
+		// the steady check below can be satisfied by the outgoing process's
+		// last write, ending observation before the replacement ever syncs.
+		lease, err := adminClient.CoordinationV1().Leases(serviceCAOperatorNamespace).Get(ctx, operatorLeaseName, metav1.GetOptions{})
+		if err != nil {
+			t.Logf("waiting for the operator leader-election lease: %v", err)
+			return false, nil
+		}
+		if lease.Spec.HolderIdentity == nil || !strings.HasPrefix(*lease.Spec.HolderIdentity, replacement.Name+"_") {
+			return false, nil
+		}
+		clusterOperator, err := configClient.ConfigV1().ClusterOperators().Get(ctx, "service-ca", metav1.GetOptions{})
+		if err != nil {
+			return false, err
+		}
+		return clusterOperatorIsSteady(clusterOperator, baselineVersion), nil
+	})
+
+	// The watch goroutine may still be draining; stop it before reading. Stop
+	// and drain even when the wait failed, so the observed conditions explain
+	// why the operator did not converge.
+	stopWatch()
+	<-watchDone
+
+	observedMutex.Lock()
+	defer observedMutex.Unlock()
+	// Logged so a quiet run can be told apart from a run that stopped looking.
+	t.Logf("observed %d Progressing conditions across %d watch reconnects",
+		len(observedProgressing), watchReconnects)
+	for _, condition := range observedProgressing {
+		t.Logf("observed Progressing=%s reason=%s during the restart", condition.Status, condition.Reason)
+		// The flare writes the ClusterOperator directly and its reason stays
+		// "UpgradeInProgress", but the library-go status controller unions the
+		// reasons it collects, so the syncStatus hold surfaces as
+		// "_UpgradeInProgress". Match both, or a hold regression goes unseen.
+		if condition.Status == configv1.ConditionTrue && strings.Contains(condition.Reason, "UpgradeInProgress") {
+			t.Fatalf("the operator reported the upgrade hold (Progressing=True/UpgradeInProgress: %q) on a plain restart", condition.Message)
+		}
+	}
+	if convergeErr != nil {
+		t.Fatalf("error waiting for the operator to converge after the restart: %v", convergeErr)
+	}
+}
+
+// findOperatorPod returns the pod running the service-ca-operator.
+func findOperatorPod(ctx context.Context, client kubernetes.Interface) (*v1.Pod, error) {
+	pods, err := client.CoreV1().Pods(serviceCAOperatorNamespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	for i := range pods.Items {
+		if strings.HasPrefix(pods.Items[i].Name, operatorclient.OperatorName) {
+			return &pods.Items[i], nil
+		}
+	}
+	return nil, fmt.Errorf("no pod with prefix %q found in namespace %q", operatorclient.OperatorName, serviceCAOperatorNamespace)
+}
+
+// isOperatorPodReady reports whether the pod is running and ready.
+func isOperatorPodReady(pod *v1.Pod) bool {
+	for _, condition := range pod.Status.Conditions {
+		if condition.Type == v1.PodReady {
+			return condition.Status == v1.ConditionTrue
+		}
+	}
+	return false
+}
+
+// clusterOperatorIsSteady reports whether the ClusterOperator is back to the
+// steady state with the operator version the restart started from.
+func clusterOperatorIsSteady(clusterOperator *configv1.ClusterOperator, expectedOperatorVersion string) bool {
+	for _, condition := range clusterOperator.Status.Conditions {
+		switch condition.Type {
+		case configv1.OperatorAvailable:
+			if condition.Status != configv1.ConditionTrue {
+				return false
+			}
+		case configv1.OperatorProgressing:
+			if condition.Status != configv1.ConditionFalse {
+				return false
+			}
+		case configv1.OperatorDegraded:
+			if condition.Status != configv1.ConditionFalse {
+				return false
+			}
+		}
+	}
+	for _, version := range clusterOperator.Status.Versions {
+		if version.Name == "operator" {
+			return version.Version == expectedOperatorVersion
+		}
+	}
+	return false
 }

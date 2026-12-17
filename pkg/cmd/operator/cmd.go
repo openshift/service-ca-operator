@@ -2,6 +2,9 @@ package operator
 
 import (
 	"context"
+	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/spf13/cobra"
 	"k8s.io/klog/v2"
@@ -28,10 +31,16 @@ func NewOperator() *cobra.Command {
 	// the only surviving replica for most of the leader-election dead zone, and
 	// then nobody reports the upgrade on the ClusterOperator. Flag it before the
 	// process starts campaigning for leadership; the flare is best-effort and
-	// never blocks startup.
+	// never blocks startup. The controller's own shutdown context does not exist
+	// yet (library-go installs its signal handler only inside Run), so bind the
+	// flare to the termination signals here: a SIGTERM during the pre-start
+	// status write cancels it instead of letting the call run on, and a signal
+	// that already arrived aborts startup rather than campaigning for a lease
+	// with a pod the kubelet is about to remove.
 	cmd.PersistentPreRunE = func(precmd *cobra.Command, args []string) error {
-		reportUpgradeProgress(precmd)
-		return nil
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return reportUpgradeProgress(ctx, precmd)
 	}
 
 	return cmd
@@ -39,25 +48,27 @@ func NewOperator() *cobra.Command {
 
 // reportUpgradeProgress builds a standard API client from the command
 // kubeconfig, using the same resolution the operator itself uses once started,
-// and runs the upgrade progress flare. Any failure is logged and swallowed:
-// the operator must always be allowed to start.
-func reportUpgradeProgress(cmd *cobra.Command) {
+// and runs the upgrade progress flare. Any flare failure is logged and
+// swallowed: the operator must always be allowed to start. It returns a
+// non-nil error only when the context was cancelled, so a termination signal
+// during the pre-start flare stops the command.
+func reportUpgradeProgress(ctx context.Context, cmd *cobra.Command) error {
 	kubeconfig, err := cmd.Flags().GetString("kubeconfig")
 	if err != nil {
 		klog.V(2).Infof("Upgrade progress flare skipped: unable to read the kubeconfig flag: %v", err)
-		return
+		return ctx.Err()
 	}
 	restConfig, err := client.GetKubeConfigOrInClusterConfig(kubeconfig, nil)
 	if err != nil {
 		klog.V(2).Infof("Upgrade progress flare skipped: unable to create an API client configuration: %v", err)
-		return
+		return ctx.Err()
 	}
 	configClient, err := configv1client.NewForConfig(restConfig)
 	if err != nil {
 		klog.V(2).Infof("Upgrade progress flare skipped: unable to create an API client: %v", err)
-		return
+		return ctx.Err()
 	}
-	err = operator.ReportUpgradeProgress(context.Background(),
+	err = operator.ReportUpgradeProgress(ctx,
 		configClient.ConfigV1().ClusterOperators(),
 		configClient.ConfigV1().Infrastructures(),
 		status.VersionForOperatorFromEnv(),
@@ -66,4 +77,5 @@ func reportUpgradeProgress(cmd *cobra.Command) {
 	if err != nil {
 		klog.Warningf("Unable to report upgrade progress on the %s ClusterOperator before acquiring leadership: %v", componentName, err)
 	}
+	return ctx.Err()
 }

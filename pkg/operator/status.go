@@ -187,13 +187,20 @@ func (c *serviceCAOperator) syncStatus(operatorConfig, operatorConfigCopy *opera
 		setAvailableTrue(operatorConfigCopy, reason)
 		if storedOperatorVersion != "" && storedOperatorVersion != runningOperatorVersion {
 			// Upgrade in flight: the deployments already run the version of this
-			// process, but the ClusterOperator status still reports the version
-			// persisted by the previous process. Hold Progressing=True (mirroring
-			// cluster-olm-operator#173) and advance the version getter only once a
-			// previous sync's hold condition is confirmed persisted in the
-			// operator config, so the version lands together with an observable
-			// Progressing=True instead of skipping the upgrade window when a
-			// status write fails. OCPBUGS-86819.
+			// process, but the status still reports the version persisted by the
+			// previous process. The upgrade spans three syncs:
+			//
+			//   sync N   hold Progressing=True (reason UpgradeInProgress,
+			//            mirroring cluster-olm-operator#173) and leave the version
+			//            getter alone; a failed status write retries the hold.
+			//   sync N+1 the hold is confirmed persisted in the operator config:
+			//            land the running version in the getter. This sync
+			//            changes only the getter, so Sync (operator.go) enqueues
+			//            the final sync itself.
+			//   sync N+2 stored matches running: report Progressing=False as
+			//            before; the upgrade window has been observable.
+			//
+			// OCPBUGS-86819.
 			setProgressingTrue(operatorConfigCopy, upgradeInProgressReason,
 				fmt.Sprintf("Progressing towards operator version %s", runningOperatorVersion))
 			if hasPersistedUpgradeInProgress(operatorConfig) {
