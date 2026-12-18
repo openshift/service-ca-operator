@@ -1,6 +1,6 @@
 # OpenShift Service CA Operator
 
-Controller to mint and manage serving certificates for Kubernetes services. This is an [OpenShift ClusterOperator](https://github.com/openshift/enhancements/blob/master/enhancements/dev-guide/operators.md#what-is-an-openshift-clusteroperator) that manages a cluster-scoped certificate authority for automatic TLS provisioning.
+Controller to mint and manage serving certificates for Kubernetes services. This is an [OpenShift ClusterOperator](https://github.com/openshift/enhancements/blob/master/dev-guide/operators.md#what-is-an-openshift-clusteroperator) that manages a cluster-scoped certificate authority for automatic TLS provisioning.
 
 The operator runs three controllers:
 
