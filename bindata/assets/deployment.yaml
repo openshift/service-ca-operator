@@ -32,6 +32,7 @@ spec:
         ports:
         - containerPort: 8443
         securityContext:
+          readOnlyRootFilesystem: true
           runAsNonRoot: true
         resources:
           requests:
@@ -45,7 +46,11 @@ spec:
           name: signing-key
         - mountPath: /var/run/configmaps/signing-cabundle
           name: signing-cabundle
+        - mountPath: /tmp
+          name: tmp
       volumes:
+      - name: tmp
+        emptyDir: {}
       - name: signing-key
         secret:
           secretName: signing-key

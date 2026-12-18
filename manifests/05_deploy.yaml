@@ -36,6 +36,7 @@ spec:
           capabilities:
             drop:
             - ALL
+          readOnlyRootFilesystem: true
         image: quay.io/openshift/origin-service-ca-operator:v4.0
         imagePullPolicy: IfNotPresent
         command: ["service-ca-operator", "operator"]
@@ -57,7 +58,11 @@ spec:
           name: config
         - mountPath: /var/run/secrets/serving-cert
           name: serving-cert
+        - mountPath: /tmp
+          name: tmp
       volumes:
+      - name: tmp
+        emptyDir: {}
       - name: serving-cert
         secret:
           secretName: serving-cert

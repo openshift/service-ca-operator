@@ -47,12 +47,15 @@ spec:
           capabilities:
             drop:
             - ALL
+          readOnlyRootFilesystem: true
         terminationMessagePolicy: FallbackToLogsOnError
         volumeMounts:
         - mountPath: /var/run/configmaps/config
           name: config
         - mountPath: /var/run/secrets/serving-cert
           name: serving-cert
+        - mountPath: /tmp
+          name: tmp
       priorityClassName: system-cluster-critical
       securityContext:
         runAsGroup: 1001
@@ -74,6 +77,8 @@ spec:
         operator: Exists
         tolerationSeconds: 120
       volumes:
+      - emptyDir: {}
+        name: tmp
       - name: serving-cert
         secret:
           optional: true
